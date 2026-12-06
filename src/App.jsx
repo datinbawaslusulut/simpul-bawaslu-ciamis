@@ -2,13 +2,14 @@ import React, { useState, useEffect, useMemo, useCallback, useRef } from "react"
 import {
   LayoutGrid, Building2, Grid2x2, ArrowLeftRight, FileText, LogOut,
   Search, Plus, Pencil, Trash2, ShieldCheck, AlertTriangle,
-  RefreshCw, Lock, Download, Printer, Eye, EyeOff, Users,
+  RefreshCw, Lock, Download, Printer, Eye, EyeOff, Users, Landmark,
 } from "lucide-react";
 import {
   fetchAll, addRecord, updateRecord, deleteRecord, verifyRecord,
   addKolaborasi, updateKolaborasi, deleteKolaborasi,
   login, logout, getSavedSession, APPS_SCRIPT_URL,
   listUsers, addUser, updateUser, resetPassword, deleteUser,
+  saveParpolWilayah, deleteParpolWilayah,
 } from "./storage.js";
 
 // ---------- Palet warna & konstanta (mengikuti acuan desain) ----------
@@ -56,7 +57,7 @@ function formatTanggal(dateStr) {
 }
 function initial(name) { return (name || "?").trim().charAt(0).toUpperCase(); }
 
-const emptyForm = { nama: "", kategori: KATEGORI_LIST[0], wilayah: "", namaPIC: "", kontak: "", ketua: "", sekretaris: "", bendahara: "", skKepengurusan: "", namaLO: "", kontakLO: "", influence: 3, interest: 3, isuKolaborasi: "" };
+const emptyForm = { nama: "", kategori: KATEGORI_LIST[0], wilayah: "", namaPIC: "", kontak: "", ketua: "", sekretaris: "", bendahara: "", skKepengurusan: "", namaLO: "", kontakLO: "", rekening: "", jumlahPengurus: "", jumlahPerempuan: "", influence: 3, interest: 3, isuKolaborasi: "" };
 const emptyKolabForm = { tanggal: new Date().toISOString().slice(0, 10), stakeholderId: "", kegiatan: "", hasil: "", status: "Tindak Lanjut", catatan: "" };
 
 const SEED = [
@@ -162,6 +163,7 @@ function LoginScreen({ onLoggedIn }) {
 const NAV_ITEMS = [
   { key: "dashboard", label: "Dashboard", icon: LayoutGrid, title: "Dashboard Strategis" },
   { key: "stakeholder", label: "Data Stakeholder", icon: Building2, title: "Data Stakeholder" },
+  { key: "parpol", label: "Partai Politik", icon: Landmark, title: "Data Partai Politik" },
   { key: "mapping", label: "Pemetaan Stakeholder", icon: Grid2x2, title: "Pemetaan Stakeholder" },
   { key: "collab", label: "Kolaborasi", icon: ArrowLeftRight, title: "Kolaborasi" },
   { key: "report", label: "Laporan", icon: FileText, title: "Laporan" },
@@ -173,6 +175,7 @@ function Shell({ user, onLoggedOut }) {
   const [page, setPage] = useState("dashboard");
   const [stakeholders, setStakeholders] = useState([]);
   const [kolaborasi, setKolaborasi] = useState([]);
+  const [parpolWilayah, setParpolWilayah] = useState([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -204,9 +207,10 @@ function Shell({ user, onLoggedOut }) {
     if (!loadedOnce.current) setLoading(true);
     setError("");
     try {
-      const { stakeholders, kolaborasi } = await fetchAll();
+      const { stakeholders, kolaborasi, parpolWilayah } = await fetchAll();
       setStakeholders(stakeholders || []);
       setKolaborasi(kolaborasi || []);
+      setParpolWilayah(parpolWilayah || []);
       loadedOnce.current = true;
     } catch (e) { setError("Tidak dapat memuat data dari Google Sheets."); }
     finally { setLoading(false); }
@@ -259,7 +263,7 @@ function Shell({ user, onLoggedOut }) {
   function openAdd() { setEditingId(null); setForm(emptyForm); setFormOpen(true); }
   function openEdit(item) {
     setEditingId(item.id);
-    setForm({ nama: item.nama, kategori: item.kategori, wilayah: item.wilayah || "", namaPIC: item.namaPIC || "", kontak: item.kontak || "", ketua: item.ketua || "", sekretaris: item.sekretaris || "", bendahara: item.bendahara || "", skKepengurusan: item.skKepengurusan || "", namaLO: item.namaLO || "", kontakLO: item.kontakLO || "", influence: item.influence, interest: item.interest, isuKolaborasi: item.isuKolaborasi || "" });
+    setForm({ nama: item.nama, kategori: item.kategori, wilayah: item.wilayah || "", namaPIC: item.namaPIC || "", kontak: item.kontak || "", ketua: item.ketua || "", sekretaris: item.sekretaris || "", bendahara: item.bendahara || "", skKepengurusan: item.skKepengurusan || "", namaLO: item.namaLO || "", kontakLO: item.kontakLO || "", rekening: item.rekening || "", jumlahPengurus: item.jumlahPengurus ?? "", jumlahPerempuan: item.jumlahPerempuan ?? "", influence: item.influence, interest: item.interest, isuKolaborasi: item.isuKolaborasi || "" });
     setFormOpen(true);
   }
   function closeForm() { setFormOpen(false); setEditingId(null); setForm(emptyForm); }
@@ -267,6 +271,9 @@ function Shell({ user, onLoggedOut }) {
   async function submitForm(e) {
     e.preventDefault();
     if (!form.nama.trim()) return;
+    if (form.kategori === "Parpol" && isNum(form.jumlahPengurus) && isNum(form.jumlahPerempuan) && Number(form.jumlahPerempuan) > Number(form.jumlahPengurus)) {
+      setError("Jumlah kepengurusan perempuan tidak boleh melebihi jumlah kepengurusan."); return;
+    }
     setSaving(true); setError("");
     try {
       const payload = { ...form, influence: Number(form.influence), interest: Number(form.interest) };
@@ -318,8 +325,8 @@ function Shell({ user, onLoggedOut }) {
 
   function exportCsv(list) {
     const data = Array.isArray(list) ? list : enriched;
-    const header = ["Nama", "Kategori", "Alamat", "PIC", "Kontak PIC", "Ketua", "Sekretaris", "Bendahara", "No. SK Kepengurusan", "Nama LO", "HP LO", "Pengaruh", "Kepentingan", "Kuadran", "Status Data", "Catatan Verifikasi", "Diperbarui"];
-    const rows = data.map((d) => [d.nama, d.kategori, d.wilayah, d.namaPIC, d.kontak, d.ketua, d.sekretaris, d.bendahara, d.skKepengurusan, d.namaLO, d.kontakLO, d.influence, d.interest, d.quadrant, d.status, d.catatanVerifikasi, d.updatedAt]);
+    const header = ["Nama", "Kategori", "Alamat", "PIC", "Kontak PIC", "Ketua", "Sekretaris", "Bendahara", "No. SK Kepengurusan", "Nama LO", "HP LO", "Jumlah Kepengurusan (Kab/Kota)", "Jumlah Kepengurusan Perempuan (Kab/Kota)", "Keterwakilan Perempuan Kab/Kota (%)", "No. Rekening", "Pengaruh", "Kepentingan", "Kuadran", "Status Data", "Catatan Verifikasi", "Diperbarui"];
+    const rows = data.map((d) => [d.nama, d.kategori, d.wilayah, d.namaPIC, d.kontak, d.ketua, d.sekretaris, d.bendahara, d.skKepengurusan, d.namaLO, d.kontakLO, d.jumlahPengurus, d.jumlahPerempuan, pctPerempuan(d.jumlahPengurus, d.jumlahPerempuan) ?? "", hasText(d.rekening) ? `="${d.rekening}"` : "", d.influence, d.interest, d.quadrant, d.status, d.catatanVerifikasi, d.updatedAt]);
     const csv = [header, ...rows].map((r) => r.map((v) => `"${String(v ?? "").replace(/"/g, '""')}"`).join(",")).join("\n");
     const blob = new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
@@ -332,8 +339,10 @@ function Shell({ user, onLoggedOut }) {
 
   return (
     <div style={{ fontFamily: "Inter, 'Segoe UI', Arial, sans-serif", backgroundColor: C.bg, color: C.text, minHeight: "100vh" }}>
-      <style>{`@page { size: A4 landscape; margin: 12mm; }
+      <style>{`.print-only { display: none; }
+@page { size: A4 landscape; margin: 12mm; }
 @media print {
+  .print-only { display: block !important; }
   .no-print { display:none !important; }
   .print-area { border: none !important; padding: 0 !important; margin: 0 !important; }
   .print-area * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
@@ -407,6 +416,11 @@ function Shell({ user, onLoggedOut }) {
                 data={filteredStakeholders} query={query} setQuery={setQuery} onAdd={openAdd} onEdit={openEdit}
                 onProfile={setProfileItem} onDelete={(id) => setConfirmDeleteId(id)} onVerify={setVerifyTarget}
                 isVerifikator={isVerifikator} reportFilter={reportFilter} clearFilter={() => setReportFilter(null)}
+              />
+            ) : page === "parpol" ? (
+              <ParpolPage
+                parpol={stakeholders.filter((d) => d.kategori === "Parpol")} wilayah={parpolWilayah}
+                isVerifikator={isVerifikator} onChanged={load} goStakeholder={() => setPage("stakeholder")}
               />
             ) : page === "mapping" ? (
               <MappingPage enriched={enriched} stats={stats} />
@@ -742,6 +756,16 @@ function StakeholderForm({ form, setForm, editing, onClose, onSubmit }) {
               <Field label="Nomor HP LO" full>
                 <input value={form.kontakLO} onChange={set("kontakLO")} placeholder="Nomor HP yang bisa dihubungi" className={inputCls} style={inputStyle} />
               </Field>
+              <Field label="Jumlah kepengurusan (tingkat kabupaten/kota)">
+                <input type="number" min="0" step="1" value={form.jumlahPengurus} onChange={set("jumlahPengurus")} placeholder="Jumlah seluruh pengurus" className={inputCls} style={inputStyle} />
+              </Field>
+              <Field label="Jumlah kepengurusan perempuan (kab/kota)">
+                <input type="number" min="0" step="1" value={form.jumlahPerempuan} onChange={set("jumlahPerempuan")} placeholder="Jumlah pengurus perempuan" className={inputCls} style={inputStyle} />
+                <p className="text-xs mt-1" style={{ color: C.muted }}>Keterwakilan perempuan: {fmtPct(pctPerempuan(form.jumlahPengurus, form.jumlahPerempuan))}</p>
+              </Field>
+              <Field label="Nomor rekening" full>
+                <input value={form.rekening} onChange={set("rekening")} placeholder="Nama bank dan nomor rekening" className={inputCls} style={inputStyle} />
+              </Field>
             </>
           )}
           <Field label="Pengaruh (1–5)">
@@ -794,6 +818,9 @@ function ProfileModal({ item, onClose }) {
             <Field label="Nomor SK Kepengurusan (Kemenkumham)"><input readOnly value={item.skKepengurusan || "-"} className={inputCls} style={inputStyle} /></Field>
             <Field label="Nama LO (Liaison Officer)"><input readOnly value={item.namaLO || "-"} className={inputCls} style={inputStyle} /></Field>
             <Field label="Nomor HP LO"><input readOnly value={item.kontakLO || "-"} className={inputCls} style={inputStyle} /></Field>
+            <Field label="Jumlah kepengurusan (kab/kota)"><input readOnly value={item.jumlahPengurus === "" || item.jumlahPengurus == null ? "-" : item.jumlahPengurus} className={inputCls} style={inputStyle} /></Field>
+            <Field label="Jumlah kepengurusan perempuan (kab/kota)"><input readOnly value={item.jumlahPerempuan === "" || item.jumlahPerempuan == null ? "-" : `${item.jumlahPerempuan} (${fmtPct(pctPerempuan(item.jumlahPengurus, item.jumlahPerempuan))})`} className={inputCls} style={inputStyle} /></Field>
+            <Field label="Nomor rekening"><input readOnly value={item.rekening || "-"} className={inputCls} style={inputStyle} /></Field>
           </>
         )}
         <Field label="Pengaruh"><input readOnly value={`${item.influence} / 5`} className={inputCls} style={inputStyle} /></Field>
@@ -1152,6 +1179,368 @@ function ResetPasswordDialog({ user, busy, onClose, onSubmit }) {
         </div>
       </form>
     </ModalShell>
+  );
+}
+
+// ---------- Partai Politik: rekapitulasi kepengurusan per kecamatan ----------
+
+const KECAMATAN_LIST = ["Sukamantri", "Sindangkasih", "Purwadadi", "Sukadana", "Panawangan", "Jatinagara", "Panjalu", "Pamarican", "Banjaranyar", "Cikoneng", "Cisaga", "Panumbangan", "Banjarsari", "Lumbung", "Kawali", "Cimaragas", "Rajadesa", "Tambaksari", "Rancah", "Lakbok", "Cihaurbeuti", "Cijeungjing", "Cidolog", "Baregbeg", "Ciamis", "Cipaku", "Sadananya"];
+const STATUS_KANTOR_OPTIONS = ["Milik Sendiri", "Sewa", "Pinjam Pakai", "Belum Ada"];
+const emptyWilayahForm = { ketua: "", sekretaris: "", bendahara: "", jumlahPengurus: "", jumlahPerempuan: "", alamatKantor: "", statusKantor: "", rekening: "", jumlahAnggota: "" };
+const CSV_HEADER_PARPOL = ["Nama Partai Politik", "Kecamatan", "Ketua", "Sekretaris", "Bendahara", "Jumlah Pengurus", "Jumlah Pengurus Perempuan", "Keterwakilan Perempuan (%)", "Alamat Kantor", "Status Kantor", "Rekening", "Jumlah Anggota", "Terakhir Diperbarui", "Diperbarui Oleh"];
+
+const hasText = (v) => String(v ?? "").trim() !== "";
+const isNum = (v) => hasText(v) && !isNaN(Number(v));
+
+function pctPerempuan(pengurus, perempuan) {
+  if (!isNum(pengurus) || !isNum(perempuan) || Number(pengurus) <= 0) return null;
+  return Math.round((Number(perempuan) / Number(pengurus)) * 1000) / 10;
+}
+const fmtPct = (p) => (p === null || p === undefined ? "-" : `${p.toLocaleString("id-ID")}%`);
+const fmtNum = (v) => (isNum(v) ? Number(v).toLocaleString("id-ID") : "-");
+
+// rows: daftar data kecamatan milik satu partai
+function summarizeParpol(rows) {
+  let berstruktur = 0, pengurus = 0, anggota = 0, perempuan = 0, pengurusBerGender = 0, latest = "";
+  rows.forEach((r) => {
+    if (hasText(r.ketua)) berstruktur++;
+    if (isNum(r.jumlahPengurus)) {
+      pengurus += Number(r.jumlahPengurus);
+      if (isNum(r.jumlahPerempuan)) { perempuan += Number(r.jumlahPerempuan); pengurusBerGender += Number(r.jumlahPengurus); }
+    }
+    if (isNum(r.jumlahAnggota)) anggota += Number(r.jumlahAnggota);
+    if (String(r.updatedAt || "") > latest) latest = String(r.updatedAt);
+  });
+  return { berstruktur, pengurus, anggota, pct: pengurusBerGender > 0 ? Math.round((perempuan / pengurusBerGender) * 1000) / 10 : null, latest };
+}
+
+function downloadCsv(filename, header, rows) {
+  const csv = [header, ...rows].map((r) => r.map((v) => `"${String(v ?? "").replace(/"/g, '""')}"`).join(",")).join("\n");
+  const blob = new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url; a.download = filename; a.click();
+  URL.revokeObjectURL(url);
+}
+
+function csvRowsForParpol(item, byKec) {
+  return KECAMATAN_LIST.map((kec) => {
+    const r = byKec[kec] || {};
+    const pct = pctPerempuan(r.jumlahPengurus, r.jumlahPerempuan);
+    return [item.nama, kec, r.ketua, r.sekretaris, r.bendahara, r.jumlahPengurus, r.jumlahPerempuan, pct === null ? "" : pct,
+      r.alamatKantor, r.statusKantor, hasText(r.rekening) ? `="${r.rekening}"` : "", r.jumlahAnggota, r.updatedAt, r.diperbaruiOleh];
+  });
+}
+
+function ParpolPage({ parpol, wilayah, isVerifikator, onChanged, goStakeholder }) {
+  const [selectedId, setSelectedId] = useState(null);
+  const byParpol = useMemo(() => {
+    const m = {};
+    wilayah.forEach((r) => {
+      if (!m[r.stakeholderId]) m[r.stakeholderId] = {};
+      m[r.stakeholderId][r.wilayah] = r;
+    });
+    return m;
+  }, [wilayah]);
+  const selected = parpol.find((d) => d.id === selectedId);
+  if (selected) {
+    return <ParpolDetail item={selected} byKec={byParpol[selected.id] || {}} isVerifikator={isVerifikator} onBack={() => setSelectedId(null)} onChanged={onChanged} />;
+  }
+  return <ParpolList parpol={parpol} byParpol={byParpol} onOpen={setSelectedId} goStakeholder={goStakeholder} />;
+}
+
+function ParpolList({ parpol, byParpol, onOpen, goStakeholder }) {
+  const [query, setQuery] = useState("");
+  const rows = useMemo(() => parpol.map((d) => ({ d, sum: summarizeParpol(Object.values(byParpol[d.id] || {})) })), [parpol, byParpol]);
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return q ? rows.filter((x) => String(x.d.nama).toLowerCase().includes(q)) : rows;
+  }, [rows, query]);
+  const p = usePagination(filtered, query);
+  const today = new Date().toLocaleDateString("id-ID", { day: "numeric", month: "long", year: "numeric" });
+  const th = "text-left font-semibold py-2.5 px-2";
+
+  function exportAll() {
+    const all = [];
+    parpol.forEach((d) => all.push(...csvRowsForParpol(d, byParpol[d.id] || {})));
+    downloadCsv("simpul-partai-politik.csv", CSV_HEADER_PARPOL, all);
+  }
+
+  return (
+    <div>
+      <div className="no-print">
+        <h1 className="text-2xl font-bold mb-1.5">Data Partai Politik</h1>
+        <div className="text-sm mb-6" style={{ color: C.muted }}>
+          Rekapitulasi kepengurusan dan anggota partai politik per kecamatan. Daftar partai diambil dari Data Stakeholder (kategori Parpol).
+        </div>
+      </div>
+
+      {parpol.length === 0 ? (
+        <Panel>
+          <p className="text-sm mb-3" style={{ color: C.muted }}>Belum ada stakeholder berkategori Parpol. Tambahkan partai di menu Data Stakeholder dengan kategori "Parpol", lalu data kecamatannya dapat diisi di sini.</p>
+          <Btn onClick={goStakeholder}>Ke Data Stakeholder</Btn>
+        </Panel>
+      ) : (
+        <>
+          <div className="no-print">
+            <Toolbar>
+              <SearchInput value={query} onChange={setQuery} placeholder="Cari nama partai..." />
+              <Btn variant="secondary" onClick={() => window.print()}><span className="inline-flex items-center gap-1.5"><Printer size={15} /> Cetak Rekap</span></Btn>
+              <Btn onClick={exportAll}><span className="inline-flex items-center gap-1.5"><Download size={15} /> Export CSV</span></Btn>
+            </Toolbar>
+            <Panel>
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead><tr style={{ color: C.muted }}>
+                    <th className={th}>No</th><th className={th}>Nama Partai Politik</th><th className={th}>Kecamatan Berstruktur</th>
+                    <th className={th}>Total Pengurus</th><th className={th}>Keterwakilan Perempuan</th><th className={th}>Total Anggota</th>
+                    <th className={th}>Terakhir Diperbarui</th><th></th>
+                  </tr></thead>
+                  <tbody>
+                    {p.pageItems.map(({ d, sum }, i) => (
+                      <tr key={d.id} style={{ borderTop: `1px solid ${C.line}` }}>
+                        <td className="py-3 px-2">{(p.page - 1) * p.pageSize + i + 1}</td>
+                        <td className="py-3 px-2 font-bold">{d.nama}</td>
+                        <td className="py-3 px-2">
+                          <div className="flex items-center gap-2">
+                            <div className="h-2 rounded-lg overflow-hidden" style={{ width: 90, backgroundColor: "#edf0f4" }}>
+                              <div className="h-full rounded-lg" style={{ width: `${Math.round((sum.berstruktur / KECAMATAN_LIST.length) * 100)}%`, backgroundColor: "#315f9d" }} />
+                            </div>
+                            <span className="text-xs">{sum.berstruktur} / {KECAMATAN_LIST.length}</span>
+                          </div>
+                        </td>
+                        <td className="py-3 px-2">{sum.pengurus ? sum.pengurus.toLocaleString("id-ID") : "-"}</td>
+                        <td className="py-3 px-2">{fmtPct(sum.pct)}</td>
+                        <td className="py-3 px-2">{sum.anggota ? sum.anggota.toLocaleString("id-ID") : "-"}</td>
+                        <td className="py-3 px-2">{sum.latest ? formatTanggal(sum.latest) : "Belum ada data"}</td>
+                        <td className="py-3 px-2 text-right"><Btn onClick={() => onOpen(d.id)}>Buka</Btn></td>
+                      </tr>
+                    ))}
+                    {filtered.length === 0 && <tr><td colSpan={8} className="py-10 text-center text-sm" style={{ color: C.muted }}>Tidak ada partai yang cocok.</td></tr>}
+                  </tbody>
+                </table>
+              </div>
+              <Pagination p={p} />
+            </Panel>
+          </div>
+
+          {/* Versi cetak: memuat seluruh partai (tanpa paginasi) */}
+          <div className="print-only">
+            <div className="text-center mb-4">
+              <div className="text-lg font-bold">REKAPITULASI DATA PRIMER PARTAI POLITIK</div>
+              <div className="text-sm font-semibold">Sekretariat Bawaslu Kabupaten Ciamis — SIMPUL</div>
+            </div>
+            <div className="text-xs mb-3">Dicetak: {today}</div>
+            <table className="w-full text-xs" style={{ borderCollapse: "collapse" }}>
+              <thead><tr style={{ backgroundColor: "#eef2f7", borderBottom: `1px solid ${C.line}` }}>
+                <th className={th}>No</th><th className={th}>Nama Partai Politik</th><th className={th}>Kecamatan Berstruktur</th>
+                <th className={th}>Total Pengurus</th><th className={th}>Keterwakilan Perempuan</th><th className={th}>Total Anggota</th><th className={th}>Terakhir Diperbarui</th>
+              </tr></thead>
+              <tbody>
+                {filtered.map(({ d, sum }, i) => (
+                  <tr key={d.id} style={{ borderBottom: `1px solid ${C.line}`, pageBreakInside: "avoid" }}>
+                    <td className="py-2 px-2">{i + 1}</td><td className="py-2 px-2 font-bold">{d.nama}</td>
+                    <td className="py-2 px-2">{sum.berstruktur} / {KECAMATAN_LIST.length}</td>
+                    <td className="py-2 px-2">{sum.pengurus ? sum.pengurus.toLocaleString("id-ID") : "-"}</td>
+                    <td className="py-2 px-2">{fmtPct(sum.pct)}</td>
+                    <td className="py-2 px-2">{sum.anggota ? sum.anggota.toLocaleString("id-ID") : "-"}</td>
+                    <td className="py-2 px-2">{sum.latest ? formatTanggal(sum.latest) : "-"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+function ParpolDetail({ item, byKec, isVerifikator, onBack, onChanged }) {
+  const [editing, setEditing] = useState(null); // nama kecamatan yang sedang diisi
+  const [form, setForm] = useState(emptyWilayahForm);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [confirmClear, setConfirmClear] = useState(false);
+  const [q, setQ] = useState("");
+
+  const rows = useMemo(() => Object.values(byKec), [byKec]);
+  const sum = useMemo(() => summarizeParpol(rows), [rows]);
+  const kecList = useMemo(() => {
+    const all = KECAMATAN_LIST.map((kec, i) => ({ kec, no: i + 1 }));
+    const k = q.trim().toLowerCase();
+    if (!k) return all;
+    return all.filter(({ kec }) => {
+      const r = byKec[kec] || {};
+      return [kec, r.ketua, r.sekretaris, r.bendahara].join(" ").toLowerCase().includes(k);
+    });
+  }, [q, byKec]);
+  const pg = usePagination(kecList, q);
+  const pctKab = pctPerempuan(item.jumlahPengurus, item.jumlahPerempuan);
+  const today = new Date().toLocaleDateString("id-ID", { day: "numeric", month: "long", year: "numeric" });
+  const th = "text-left font-semibold py-2 px-2";
+  const td = "py-2 px-2 align-top";
+
+  function openEdit(kec) {
+    const r = byKec[kec] || {};
+    const f = {};
+    Object.keys(emptyWilayahForm).forEach((k) => { f[k] = r[k] === undefined || r[k] === null ? "" : String(r[k]); });
+    setForm(f); setError(""); setEditing(kec);
+  }
+  const set = (k) => (e) => setForm({ ...form, [k]: e.target.value });
+  const livePct = pctPerempuan(form.jumlahPengurus, form.jumlahPerempuan);
+
+  async function submit(e) {
+    e.preventDefault();
+    if (isNum(form.jumlahPengurus) && isNum(form.jumlahPerempuan) && Number(form.jumlahPerempuan) > Number(form.jumlahPengurus)) {
+      setError("Jumlah pengurus perempuan tidak boleh melebihi jumlah pengurus."); return;
+    }
+    setBusy(true); setError("");
+    try {
+      await saveParpolWilayah(item.id, editing, form);
+      await onChanged();
+      setEditing(null);
+    } catch (err) { setError(err.message); }
+    finally { setBusy(false); }
+  }
+
+  async function clearData() {
+    setBusy(true); setError("");
+    try {
+      await deleteParpolWilayah(byKec[editing].id);
+      await onChanged();
+      setConfirmClear(false); setEditing(null);
+    } catch (err) { setError(err.message); setConfirmClear(false); }
+    finally { setBusy(false); }
+  }
+
+  const dash = (v) => (hasText(v) ? v : "-");
+  const head = (forPrint) => (
+    <thead>
+      <tr style={{ backgroundColor: "#eef2f7", borderBottom: `1px solid ${C.line}` }}>
+        <th className={th}>No</th><th className={th}>Kecamatan</th><th className={th}>Ketua</th><th className={th}>Sekretaris</th><th className={th}>Bendahara</th>
+        <th className={th}>Pengurus</th><th className={th}>Perempuan</th><th className={th}>Alamat Kantor</th><th className={th}>Status Kantor</th>
+        <th className={th}>Rekening</th><th className={th}>Anggota</th>{!forPrint && <th className={th}></th>}
+      </tr>
+    </thead>
+  );
+  const kecRow = ({ kec, no }, forPrint) => {
+    const r = byKec[kec];
+    return (
+      <tr key={kec} style={{ borderBottom: `1px solid ${C.line}`, pageBreakInside: "avoid" }}>
+        <td className={td}>{no}</td>
+        <td className={`${td} font-bold`}>{kec}</td>
+        <td className={td}>{r ? dash(r.ketua) : "-"}</td>
+        <td className={td}>{r ? dash(r.sekretaris) : "-"}</td>
+        <td className={td}>{r ? dash(r.bendahara) : "-"}</td>
+        <td className={td}>{r ? fmtNum(r.jumlahPengurus) : "-"}</td>
+        <td className={td}>{r ? fmtPct(pctPerempuan(r.jumlahPengurus, r.jumlahPerempuan)) : "-"}</td>
+        <td className={td}>{r ? dash(r.alamatKantor) : "-"}</td>
+        <td className={td}>{r ? dash(r.statusKantor) : "-"}</td>
+        <td className={td}>{r ? dash(r.rekening) : "-"}</td>
+        <td className={td}>{r ? fmtNum(r.jumlahAnggota) : "-"}</td>
+        {!forPrint && <td className={td}><Btn variant={r ? "secondary" : "primary"} onClick={() => openEdit(kec)}>{r ? "Ubah" : "Isi"}</Btn></td>}
+      </tr>
+    );
+  };
+
+  function exportOne() {
+    downloadCsv(`simpul-${String(item.nama).replace(/[^A-Za-z0-9]+/g, "-").slice(0, 40)}.csv`, CSV_HEADER_PARPOL, csvRowsForParpol(item, byKec));
+  }
+
+  return (
+    <div>
+      <div className="no-print">
+        <button onClick={onBack} className="text-sm font-semibold mb-3" style={{ color: C.primary }}>‹ Kembali ke daftar partai</button>
+        <h1 className="text-2xl font-bold mb-1.5">{item.nama}</h1>
+        <div className="text-sm mb-5" style={{ color: C.muted }}>Rekening tingkat kabupaten/kota: <b>{hasText(item.rekening) ? item.rekening : "-"}</b>. Klik "Isi" atau "Ubah" pada kecamatan untuk mengisi data kepengurusannya.</div>
+        <div className="grid grid-cols-2 md:grid-cols-3 gap-4 mb-4">
+          <Card label="Kepengurusan Kab/Kota" value={fmtNum(item.jumlahPengurus)}
+            hint={isNum(item.jumlahPerempuan) ? `${item.jumlahPerempuan} orang perempuan` : "Isi di Data Stakeholder"} />
+          <Card label="Keterwakilan Perempuan Kab/Kota" value={fmtPct(pctKab)}
+            hint={pctKab === null ? "Isi jumlah pengurus & perempuan di Data Stakeholder" : `${item.jumlahPerempuan} dari ${item.jumlahPengurus} pengurus`} />
+          <Card label="Kecamatan Berstruktur" value={`${sum.berstruktur} / ${KECAMATAN_LIST.length}`} hint="Ketua kecamatan sudah terisi" />
+          <Card label="Total Pengurus Kecamatan" value={sum.pengurus ? sum.pengurus.toLocaleString("id-ID") : "-"} hint="Jumlah dari seluruh kecamatan" />
+          <Card label="Keterwakilan Perempuan Kecamatan" value={fmtPct(sum.pct)} hint="Dari data kecamatan yang terisi" />
+          <Card label="Total Anggota" value={sum.anggota ? sum.anggota.toLocaleString("id-ID") : "-"} hint={sum.latest ? `Diperbarui ${formatTanggal(sum.latest)}` : "Belum ada data"} />
+        </div>
+        <Toolbar>
+          <SearchInput value={q} onChange={setQ} placeholder="Cari kecamatan atau nama pengurus..." />
+          <Btn variant="secondary" onClick={() => window.print()}><span className="inline-flex items-center gap-1.5"><Printer size={15} /> Cetak</span></Btn>
+          <Btn onClick={exportOne}><span className="inline-flex items-center gap-1.5"><Download size={15} /> Export CSV</span></Btn>
+        </Toolbar>
+      </div>
+
+      <div className="no-print rounded-2xl p-5" style={{ backgroundColor: C.card, border: `1px solid ${C.line}` }}>
+        <div className="overflow-x-auto">
+          <table className="w-full text-xs" style={{ borderCollapse: "collapse", minWidth: 980 }}>
+            {head(false)}
+            <tbody>
+              {pg.pageItems.map((x) => kecRow(x, false))}
+              {kecList.length === 0 && <tr><td colSpan={12} className="py-8 text-center text-sm" style={{ color: C.muted }}>Tidak ada kecamatan yang cocok.</td></tr>}
+            </tbody>
+          </table>
+        </div>
+        <Pagination p={pg} />
+      </div>
+
+      {/* Versi cetak: seluruh kecamatan, tanpa paginasi dan tanpa filter pencarian */}
+      <div className="print-only">
+        <div className="text-center mb-3">
+          <div className="text-base font-bold">ALAT KERJA PENGAWASAN PEMUTAKHIRAN DATA PARTAI POLITIK BERKELANJUTAN (PDPPB)</div>
+          <div className="text-sm font-bold">REKAPITULASI DATA PRIMER PARTAI POLITIK</div>
+          <div className="text-sm font-semibold mt-1">{item.nama}</div>
+        </div>
+        <div className="text-xs mb-3">
+          Tingkat kabupaten/kota — jumlah kepengurusan: {fmtNum(item.jumlahPengurus)} · pengurus perempuan: {fmtNum(item.jumlahPerempuan)} ({fmtPct(pctKab)}) · rekening: {hasText(item.rekening) ? item.rekening : "-"}<br />
+          Kecamatan berstruktur: {sum.berstruktur} dari {KECAMATAN_LIST.length} · Total pengurus kecamatan: {sum.pengurus || "-"} · Keterwakilan perempuan: {fmtPct(sum.pct)} · Total anggota: {sum.anggota || "-"}<br />
+          Data terakhir diperbarui: {sum.latest ? formatTanggal(sum.latest) : "-"} · Dicetak: {today}
+        </div>
+        <table className="w-full text-xs" style={{ borderCollapse: "collapse" }}>
+          {head(true)}
+          <tbody>{KECAMATAN_LIST.map((kec, i) => kecRow({ kec, no: i + 1 }, true))}</tbody>
+        </table>
+      </div>
+
+      {editing && (
+        <ModalShell title={`Kecamatan ${editing}`} sub={item.nama} onClose={() => setEditing(null)} wide>
+          <form onSubmit={submit}>
+            {error && <div className="mb-4 px-3 py-2 rounded-lg text-sm" style={{ backgroundColor: TAG.red.bg, color: TAG.red.fg }}>{error}</div>}
+            <div className="grid grid-cols-2 gap-3.5">
+              <Field label="Ketua" full><input value={form.ketua} onChange={set("ketua")} className={inputCls} style={inputStyle} /></Field>
+              <Field label="Sekretaris"><input value={form.sekretaris} onChange={set("sekretaris")} className={inputCls} style={inputStyle} /></Field>
+              <Field label="Bendahara"><input value={form.bendahara} onChange={set("bendahara")} className={inputCls} style={inputStyle} /></Field>
+              <Field label="Jumlah pengurus"><input type="number" min="0" step="1" value={form.jumlahPengurus} onChange={set("jumlahPengurus")} className={inputCls} style={inputStyle} /></Field>
+              <Field label="Jumlah pengurus perempuan">
+                <input type="number" min="0" step="1" value={form.jumlahPerempuan} onChange={set("jumlahPerempuan")} className={inputCls} style={inputStyle} />
+                <p className="text-xs mt-1" style={{ color: C.muted }}>Keterwakilan perempuan: {fmtPct(livePct)}</p>
+              </Field>
+              <Field label="Alamat kantor" full><input value={form.alamatKantor} onChange={set("alamatKantor")} className={inputCls} style={inputStyle} /></Field>
+              <Field label="Status kantor">
+                <select value={form.statusKantor} onChange={set("statusKantor")} className={inputCls} style={inputStyle}>
+                  <option value="">— Pilih —</option>
+                  {STATUS_KANTOR_OPTIONS.map((s) => <option key={s}>{s}</option>)}
+                </select>
+              </Field>
+              <Field label="Rekening"><input value={form.rekening} onChange={set("rekening")} placeholder="Bank dan nomor rekening" className={inputCls} style={inputStyle} /></Field>
+              <Field label="Jumlah anggota"><input type="number" min="0" step="1" value={form.jumlahAnggota} onChange={set("jumlahAnggota")} className={inputCls} style={inputStyle} /></Field>
+            </div>
+            <div className="flex items-center justify-between gap-2 mt-5">
+              <div>{isVerifikator && byKec[editing] && <Btn variant="danger" onClick={() => setConfirmClear(true)}>Kosongkan data</Btn>}</div>
+              <div className="flex gap-2">
+                <Btn variant="secondary" onClick={() => setEditing(null)}>Batal</Btn>
+                <button type="submit" disabled={busy} className="rounded-lg px-4 py-2.5 text-sm font-semibold text-white" style={{ backgroundColor: C.primary }}>{busy ? "Menyimpan…" : "Simpan"}</button>
+              </div>
+            </div>
+          </form>
+        </ModalShell>
+      )}
+
+      {confirmClear && (
+        <ConfirmDialog title="Kosongkan data kecamatan ini?" desc={`Seluruh isian Kecamatan ${editing} untuk ${item.nama} akan dihapus.`}
+          onCancel={() => setConfirmClear(false)} onConfirm={clearData} />
+      )}
+    </div>
   );
 }
 
