@@ -45,7 +45,7 @@ export async function fetchAll() {
   const res = await fetch(APPS_SCRIPT_URL, { method: "GET" });
   const json = await res.json();
   if (!json.ok) throw new Error(json.error || "Gagal memuat data");
-  return { stakeholders: json.stakeholders, kolaborasi: json.kolaborasi };
+  return { stakeholders: json.stakeholders, kolaborasi: json.kolaborasi, parpolWilayah: json.parpolWilayah || [] };
 }
 
 function requireToken() {
@@ -114,4 +114,15 @@ export async function resetPassword(username, password) {
 export async function deleteUser(username) {
   const json = await callApi("deleteUser", { token: requireToken(), username });
   if (!json.ok) throw new Error(json.error || "Gagal menghapus pengguna");
+}
+
+// ---- Partai Politik: data per kecamatan ----
+export async function saveParpolWilayah(stakeholderId, wilayah, data) {
+  const json = await callApi("saveParpolWilayah", { token: requireToken(), stakeholderId, wilayah, data });
+  if (!json.ok) throw new Error(json.error || "Gagal menyimpan data kecamatan");
+  return json.data;
+}
+export async function deleteParpolWilayah(id) {
+  const json = await callApi("deleteParpolWilayah", { token: requireToken(), id });
+  if (!json.ok) throw new Error(json.error || "Gagal mengosongkan data kecamatan");
 }
