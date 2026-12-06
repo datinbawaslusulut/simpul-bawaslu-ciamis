@@ -669,6 +669,9 @@ function StakeholderPage({ data, query, setQuery, onAdd, onEdit, onProfile, onDe
                     {isVerifikator && d.status === "Belum Verifikasi" && (
                       <button onClick={() => onVerify(d)} className="text-xs px-2.5 py-1.5 rounded-lg font-semibold" style={{ backgroundColor: TAG.green.bg, color: TAG.green.fg }}>Verifikasi</button>
                     )}
+                    {isVerifikator && d.status === "Terverifikasi" && (
+                      <button onClick={() => onVerify(d)} className="text-xs px-2.5 py-1.5 rounded-lg font-semibold" style={{ backgroundColor: TAG.yellow.bg, color: TAG.yellow.fg }} title="Kembalikan ke Operator untuk diinput ulang">Kembalikan</button>
+                    )}
                     <Btn variant="secondary" onClick={() => onProfile(d)}>Profil</Btn>
                     <button onClick={() => onEdit(d)} className="p-1.5 rounded-lg hover:bg-black/5" aria-label="Ubah"><Pencil size={15} style={{ color: C.muted }} /></button>
                     {isVerifikator && <button onClick={() => onDelete(d.id)} className="p-1.5 rounded-lg hover:bg-black/5" aria-label="Hapus"><Trash2 size={15} style={{ color: C.muted }} /></button>}
@@ -835,6 +838,22 @@ function ProfileModal({ item, onClose }) {
 
 function VerifyDialog({ item, onClose, onSubmit }) {
   const [catatan, setCatatan] = useState("");
+  // Data yang sudah Terverifikasi dapat dikembalikan ke Operator (status menjadi Perlu Update)
+  if (item.status === "Terverifikasi") {
+    return (
+      <ModalShell title="Kembalikan ke Operator" onClose={onClose}>
+        <p className="text-sm font-bold">{item.nama}</p>
+        <p className="text-xs mb-4" style={{ color: C.muted }}>{item.kategori} · {item.wilayah}</p>
+        <p className="text-sm mb-4">Status data akan menjadi <b>Perlu Update</b> dan alasan di bawah tampil kepada Operator. Setelah Operator memperbaiki dan menyimpan, data masuk kembali ke antrean verifikasi.</p>
+        <FieldLabel>Alasan / bagian yang perlu diinput ulang (wajib diisi)</FieldLabel>
+        <textarea rows={3} value={catatan} onChange={(e) => setCatatan(e.target.value)} className={inputCls} style={{ ...inputStyle, marginBottom: 20 }} placeholder="Contoh: mohon input ulang data pengurus dan nomor SK" />
+        <div className="flex justify-end gap-2">
+          <Btn variant="secondary" onClick={onClose}>Batal</Btn>
+          <button disabled={!catatan.trim()} onClick={() => onSubmit("update", catatan.trim())} className="rounded-lg px-4 py-2.5 text-sm font-semibold text-white" style={{ backgroundColor: C.danger, opacity: catatan.trim() ? 1 : 0.5 }}>Kembalikan</button>
+        </div>
+      </ModalShell>
+    );
+  }
   return (
     <ModalShell title="Verifikasi Data" onClose={onClose}>
       <p className="text-sm font-bold">{item.nama}</p>
