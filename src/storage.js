@@ -126,3 +126,8 @@ export async function deleteParpolWilayah(id) {
   const json = await callApi("deleteParpolWilayah", { token: requireToken(), id });
   if (!json.ok) throw new Error(json.error || "Gagal mengosongkan data kecamatan");
 }
+export async function saveParpolWilayahBulk(items) {
+  const json = await callApi("saveParpolWilayahBulk", { token: requireToken(), items });
+  if (!json.ok) throw new Error(json.error || "Gagal menyimpan data impor");
+  return { saved: json.saved, errors: json.errors || [] };
+}
