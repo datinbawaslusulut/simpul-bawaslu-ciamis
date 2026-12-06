@@ -348,7 +348,7 @@ function Shell({ user, onLoggedOut }) {
   .print-area * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 }`}</style>
       <div className="flex min-h-screen">
-        <aside className="no-print w-60 shrink-0 hidden md:block" style={{ backgroundColor: C.primaryDark, color: "#fff" }}>
+        <aside className="no-print w-60 shrink-0 hidden md:block sticky top-0 self-start h-screen overflow-y-auto" style={{ backgroundColor: C.primaryDark, color: "#fff" }}>
           <div className="p-6">
             <div className="flex items-center gap-3">
               <LogoMark size={44} />
