@@ -2,14 +2,14 @@ import React, { useState, useEffect, useMemo, useCallback, useRef } from "react"
 import {
   LayoutGrid, Building2, Grid2x2, ArrowLeftRight, FileText, LogOut,
   Search, Plus, Pencil, Trash2, ShieldCheck, AlertTriangle,
-  RefreshCw, Lock, Download, Printer, Eye, EyeOff, Users, Landmark,
+  RefreshCw, Lock, Download, Printer, Eye, EyeOff, Users, Landmark, Upload,
 } from "lucide-react";
 import {
   fetchAll, addRecord, updateRecord, deleteRecord, verifyRecord,
   addKolaborasi, updateKolaborasi, deleteKolaborasi,
   login, logout, getSavedSession, APPS_SCRIPT_URL,
   listUsers, addUser, updateUser, resetPassword, deleteUser,
-  saveParpolWilayah, deleteParpolWilayah,
+  saveParpolWilayah, deleteParpolWilayah, saveParpolWilayahBulk,
 } from "./storage.js";
 
 // ---------- Palet warna & konstanta (mengikuti acuan desain) ----------
@@ -1265,11 +1265,12 @@ function ParpolPage({ parpol, wilayah, isVerifikator, onChanged, goStakeholder }
   if (selected) {
     return <ParpolDetail item={selected} byKec={byParpol[selected.id] || {}} isVerifikator={isVerifikator} onBack={() => setSelectedId(null)} onChanged={onChanged} />;
   }
-  return <ParpolList parpol={parpol} byParpol={byParpol} onOpen={setSelectedId} goStakeholder={goStakeholder} />;
+  return <ParpolList parpol={parpol} byParpol={byParpol} onOpen={setSelectedId} goStakeholder={goStakeholder} onChanged={onChanged} />;
 }
 
-function ParpolList({ parpol, byParpol, onOpen, goStakeholder }) {
+function ParpolList({ parpol, byParpol, onOpen, goStakeholder, onChanged }) {
   const [query, setQuery] = useState("");
+  const [importOpen, setImportOpen] = useState(false);
   const rows = useMemo(() => parpol.map((d) => ({ d, sum: summarizeParpol(Object.values(byParpol[d.id] || {})) })), [parpol, byParpol]);
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -1278,6 +1279,17 @@ function ParpolList({ parpol, byParpol, onOpen, goStakeholder }) {
   const p = usePagination(filtered, query);
   const today = new Date().toLocaleDateString("id-ID", { day: "numeric", month: "long", year: "numeric" });
   const th = "text-left font-semibold py-2.5 px-2";
+
+  function downloadTemplate() {
+    const header = ["Nama Partai Politik", "Kecamatan", "Ketua", "Sekretaris", "Bendahara", "Jumlah Pengurus", "Jumlah Pengurus Perempuan", "Alamat Kantor", "Status Kantor", "Rekening", "Jumlah Anggota"];
+    const num = (v) => (isNum(v) ? Number(v) : "");
+    const rows = [header];
+    parpol.forEach((d) => KECAMATAN_LIST.forEach((kec) => {
+      const r = (byParpol[d.id] || {})[kec] || {};
+      rows.push([d.nama, kec, r.ketua || "", r.sekretaris || "", r.bendahara || "", num(r.jumlahPengurus), num(r.jumlahPerempuan), r.alamatKantor || "", r.statusKantor || "", r.rekening || "", num(r.jumlahAnggota)]);
+    }));
+    downloadBlob(buildXlsx(rows, [42, 16, 24, 24, 24, 16, 24, 40, 16, 26, 16], [{ col: 8, list: STATUS_KANTOR_OPTIONS }]), "template-partai-politik.xlsx");
+  }
 
   function exportAll() {
     const all = [];
@@ -1305,7 +1317,9 @@ function ParpolList({ parpol, byParpol, onOpen, goStakeholder }) {
             <Toolbar>
               <SearchInput value={query} onChange={setQuery} placeholder="Cari nama partai..." />
               <Btn variant="secondary" onClick={() => window.print()}><span className="inline-flex items-center gap-1.5"><Printer size={15} /> Cetak Rekap</span></Btn>
-              <Btn onClick={exportAll}><span className="inline-flex items-center gap-1.5"><Download size={15} /> Export CSV</span></Btn>
+              <Btn variant="secondary" onClick={exportAll}><span className="inline-flex items-center gap-1.5"><Download size={15} /> Export CSV</span></Btn>
+              <Btn variant="secondary" onClick={downloadTemplate}><span className="inline-flex items-center gap-1.5"><Download size={15} /> Unduh Template Excel</span></Btn>
+              <Btn onClick={() => setImportOpen(true)}><span className="inline-flex items-center gap-1.5"><Upload size={15} /> Impor dari Excel</span></Btn>
             </Toolbar>
             <Panel>
               <div className="overflow-x-auto">
@@ -1342,6 +1356,8 @@ function ParpolList({ parpol, byParpol, onOpen, goStakeholder }) {
               <Pagination p={p} />
             </Panel>
           </div>
+
+          {importOpen && <ImportParpolDialog parpol={parpol} byParpol={byParpol} onClose={() => setImportOpen(false)} onDone={onChanged} />}
 
           {/* Versi cetak: memuat seluruh partai (tanpa paginasi) */}
           <div className="print-only">
@@ -1560,6 +1576,395 @@ function ParpolDetail({ item, byKec, isVerifikator, onBack, onChanged }) {
           onCancel={() => setConfirmClear(false)} onConfirm={clearData} />
       )}
     </div>
+  );
+}
+
+// ---------- Impor / ekspor Excel (.xlsx dan .csv) tanpa pustaka tambahan ----------
+
+const CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; }
+  return t;
+})();
+function crc32(bytes) {
+  let c = 0xFFFFFFFF;
+  for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xFF] ^ (c >>> 8);
+  return (c ^ 0xFFFFFFFF) >>> 0;
+}
+
+function zipStore(files) {
+  const enc = new TextEncoder();
+  const parts = [], central = [];
+  let offset = 0;
+  files.forEach((f) => {
+    const name = enc.encode(f.name), crc = crc32(f.data), size = f.data.length;
+    const lh = new DataView(new ArrayBuffer(30));
+    lh.setUint32(0, 0x04034b50, true); lh.setUint16(4, 20, true); lh.setUint16(6, 0x0800, true); lh.setUint16(8, 0, true);
+    lh.setUint16(10, 0, true); lh.setUint16(12, 0x21, true); lh.setUint32(14, crc, true); lh.setUint32(18, size, true);
+    lh.setUint32(22, size, true); lh.setUint16(26, name.length, true); lh.setUint16(28, 0, true);
+    parts.push(new Uint8Array(lh.buffer), name, f.data);
+    const ch = new DataView(new ArrayBuffer(46));
+    ch.setUint32(0, 0x02014b50, true); ch.setUint16(4, 20, true); ch.setUint16(6, 20, true); ch.setUint16(8, 0x0800, true);
+    ch.setUint16(10, 0, true); ch.setUint16(12, 0, true); ch.setUint16(14, 0x21, true); ch.setUint32(16, crc, true);
+    ch.setUint32(20, size, true); ch.setUint32(24, size, true); ch.setUint16(28, name.length, true);
+    ch.setUint32(42, offset, true);
+    central.push(new Uint8Array(ch.buffer), name);
+    offset += 30 + name.length + size;
+  });
+  const cdSize = central.reduce((a, b) => a + b.length, 0);
+  const end = new DataView(new ArrayBuffer(22));
+  end.setUint32(0, 0x06054b50, true); end.setUint16(8, files.length, true); end.setUint16(10, files.length, true);
+  end.setUint32(12, cdSize, true); end.setUint32(16, offset, true);
+  return new Blob([...parts, ...central, new Uint8Array(end.buffer)], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+}
+
+const xmlEsc = (v) => String(v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+const xmlUnesc = (s) => s.replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(parseInt(h, 16))).replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(+d))
+  .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, "&");
+function colName(i) { let s = ""; i++; while (i > 0) { const m = (i - 1) % 26; s = String.fromCharCode(65 + m) + s; i = Math.floor((i - 1) / 26); } return s; }
+
+// rows: array of arrays (baris pertama = judul kolom, dicetak tebal). widths: lebar kolom.
+function buildXlsx(rows, widths, validations) {
+  const enc = new TextEncoder();
+  const NS = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"';
+  const REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+  const sheetData = rows.map((r, ri) => `<row r="${ri + 1}">` + r.map((v, ci) => {
+    if (v === null || v === undefined || v === "") return "";
+    const ref = colName(ci) + (ri + 1);
+    if (typeof v === "number" && isFinite(v)) return `<c r="${ref}"><v>${v}</v></c>`;
+    return `<c r="${ref}" t="inlineStr"${ri === 0 ? ' s="1"' : ""}><is><t xml:space="preserve">${xmlEsc(v)}</t></is></c>`;
+  }).join("") + "</row>").join("");
+  const cols = (widths || []).map((w, i) => `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`).join("");
+  // validations: [{ col: indeks kolom, list: [pilihan] }] -> daftar pilihan (dropdown) di Excel
+  const dv = (validations && validations.length)
+    ? `<dataValidations count="${validations.length}">` + validations.map((v) => `<dataValidation type="list" allowBlank="1" showErrorMessage="1" sqref="${colName(v.col)}2:${colName(v.col)}${Math.max(rows.length, 2)}"><formula1>"${xmlEsc(v.list.join(","))}"</formula1></dataValidation>`).join("") + "</dataValidations>"
+    : "";
+  const head = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
+  const files = [
+    ["[Content_Types].xml", `${head}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>`],
+    ["_rels/.rels", `${head}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/officeDocument" Target="xl/workbook.xml"/></Relationships>`],
+    ["xl/workbook.xml", `${head}<workbook ${NS} xmlns:r="${REL}"><sheets><sheet name="Data" sheetId="1" r:id="rId1"/></sheets></workbook>`],
+    ["xl/_rels/workbook.xml.rels", `${head}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="${REL}/styles" Target="styles.xml"/></Relationships>`],
+    ["xl/styles.xml", `${head}<styleSheet ${NS}><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`],
+    ["xl/worksheets/sheet1.xml", `${head}<worksheet ${NS}><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>${cols ? `<cols>${cols}</cols>` : ""}<sheetData>${sheetData}</sheetData>${dv}</worksheet>`],
+  ].map(([name, xml]) => ({ name, data: enc.encode(xml) }));
+  return zipStore(files);
+}
+
+async function inflateRaw(bytes) {
+  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
+async function readZip(buf) {
+  const u8 = new Uint8Array(buf), dv = new DataView(buf);
+  let e = -1;
+  for (let i = u8.length - 22; i >= Math.max(0, u8.length - 65557); i--) { if (dv.getUint32(i, true) === 0x06054b50) { e = i; break; } }
+  if (e < 0) throw new Error("Berkas bukan format .xlsx yang valid");
+  const count = dv.getUint16(e + 10, true);
+  let p = dv.getUint32(e + 16, true);
+  const dec = new TextDecoder(), entries = {};
+  for (let i = 0; i < count; i++) {
+    if (dv.getUint32(p, true) !== 0x02014b50) break;
+    const method = dv.getUint16(p + 10, true), csize = dv.getUint32(p + 20, true);
+    const nlen = dv.getUint16(p + 28, true), xlen = dv.getUint16(p + 30, true), clen = dv.getUint16(p + 32, true), off = dv.getUint32(p + 42, true);
+    entries[dec.decode(u8.subarray(p + 46, p + 46 + nlen))] = { method, csize, off };
+    p += 46 + nlen + xlen + clen;
+  }
+  const read = async (name) => {
+    const en = entries[name];
+    if (!en) return null;
+    const start = en.off + 30 + dv.getUint16(en.off + 26, true) + dv.getUint16(en.off + 28, true);
+    const data = u8.subarray(start, start + en.csize);
+    if (en.method === 0) return data;
+    if (en.method === 8) return inflateRaw(data);
+    throw new Error("Metode kompresi berkas tidak didukung");
+  };
+  return { names: Object.keys(entries), read };
+}
+
+// Mengembalikan baris-baris sheet pertama sebagai array of array string
+async function parseXlsx(buf) {
+  const zip = await readZip(buf), dec = new TextDecoder();
+  const text = async (n) => { const d = await zip.read(n); return d ? dec.decode(d) : ""; };
+  let sheetPath = "xl/worksheets/sheet1.xml";
+  const wb = await text("xl/workbook.xml"), rels = await text("xl/_rels/workbook.xml.rels");
+  const sm = wb.match(/<sheet\b[^>]*\br:id="([^"]+)"/);
+  if (sm) {
+    const rm = rels.match(new RegExp(`<Relationship\\b[^>]*\\bId="${sm[1]}"[^>]*>`));
+    const tm = rm && rm[0].match(/\bTarget="([^"]+)"/);
+    if (tm) sheetPath = tm[1].startsWith("/") ? tm[1].slice(1) : "xl/" + tm[1];
+  }
+  if (!zip.names.includes(sheetPath)) sheetPath = zip.names.filter((n) => /^xl\/worksheets\/sheet\d+\.xml$/.test(n)).sort()[0];
+  if (!sheetPath) throw new Error("Sheet pada berkas Excel tidak ditemukan");
+
+  const shared = [];
+  for (const si of (await text("xl/sharedStrings.xml")).matchAll(/<si\b[^>]*?(?:\/>|>[\s\S]*?<\/si>)/g)) {
+    let t = "";
+    for (const m of si[0].matchAll(/<t\b[^>]*>([\s\S]*?)<\/t>/g)) t += xmlUnesc(m[1]);
+    shared.push(t);
+  }
+  const xml = await text(sheetPath), rows = [];
+  let seq = 0;
+  for (const rm of xml.matchAll(/<row\b([^>]*?)(?:\/>|>([\s\S]*?)<\/row>)/g)) {
+    const rn = (rm[1].match(/\br="(\d+)"/) || [])[1];
+    const ri = rn ? Number(rn) - 1 : seq;
+    seq = ri + 1;
+    const row = [];
+    for (const cm of (rm[2] || "").matchAll(/<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)) {
+      const letters = (cm[1].match(/\br="([A-Z]+)\d+"/) || [])[1];
+      if (!letters) continue;
+      let ci = 0;
+      for (const ch of letters) ci = ci * 26 + (ch.charCodeAt(0) - 64);
+      ci -= 1;
+      const t = (cm[1].match(/\bt="([^"]+)"/) || [])[1], inner = cm[2] || "";
+      let val = "";
+      if (t === "inlineStr") val = [...inner.matchAll(/<t\b[^>]*>([\s\S]*?)<\/t>/g)].map((x) => xmlUnesc(x[1])).join("");
+      else {
+        const v = (inner.match(/<v>([\s\S]*?)<\/v>/) || [])[1];
+        if (v !== undefined) val = t === "s" ? (shared[Number(v)] ?? "") : t === "b" ? (v === "1" ? "TRUE" : "FALSE") : xmlUnesc(v);
+      }
+      row[ci] = val;
+    }
+    rows[ri] = row;
+  }
+  return Array.from(rows, (r) => r || []);
+}
+
+function parseCsv(text) {
+  text = text.replace(/^\uFEFF/, "");
+  if (/^sep=./i.test(text)) text = text.slice(text.indexOf("\n") + 1);
+  const first = text.split(/\r?\n/, 1)[0];
+  const cnt = (ch) => first.split(ch).length - 1;
+  const delim = [",", ";", "\t"].map((d) => [d, cnt(d)]).sort((a, b) => b[1] - a[1])[0][0];
+  const rows = [];
+  let row = [], cur = "", q = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (q) {
+      if (ch === '"') { if (text[i + 1] === '"') { cur += '"'; i++; } else q = false; } else cur += ch;
+    } else if (ch === '"') q = true;
+    else if (ch === delim) { row.push(cur); cur = ""; }
+    else if (ch === "\n" || ch === "\r") { if (ch === "\r" && text[i + 1] === "\n") i++; row.push(cur); rows.push(row); row = []; cur = ""; }
+    else cur += ch;
+  }
+  if (cur !== "" || row.length) { row.push(cur); rows.push(row); }
+  return rows;
+}
+
+async function readSpreadsheetFile(file) {
+  const name = String(file.name || "").toLowerCase();
+  if (name.endsWith(".xlsx")) return parseXlsx(await file.arrayBuffer());
+  if (name.endsWith(".csv") || name.endsWith(".txt")) return parseCsv(await file.text());
+  if (name.endsWith(".xls")) throw new Error("Format .xls lama tidak didukung. Simpan ulang di Excel sebagai .xlsx lalu impor kembali.");
+  throw new Error("Pilih berkas Excel (.xlsx) atau .csv");
+}
+
+// ---- Rencana impor data kecamatan partai ----
+const normKey = (s) => String(s ?? "").toLowerCase().replace(/[^a-z0-9]/g, "");
+const IMPORT_ALIASES = {
+  nama: ["namapartaipolitik", "namapartai", "partaipolitik", "partai", "namalembaga", "nama"],
+  kecamatan: ["kecamatan", "wilayah"],
+  ketua: ["ketua"], sekretaris: ["sekretaris"], bendahara: ["bendahara"],
+  jumlahPengurus: ["jumlahpengurus", "pengurus"],
+  jumlahPerempuan: ["jumlahpengurusperempuan", "jumlahperempuan", "pengurusperempuan"],
+  alamatKantor: ["alamatkantor", "alamat"], statusKantor: ["statuskantor"],
+  rekening: ["rekening", "nomorrekening", "norekening"], jumlahAnggota: ["jumlahanggota", "anggota"],
+};
+const IMPORT_FIELDS = ["ketua", "sekretaris", "bendahara", "jumlahPengurus", "jumlahPerempuan", "alamatKantor", "statusKantor", "rekening", "jumlahAnggota"];
+const IMPORT_NUM = ["jumlahPengurus", "jumlahPerempuan", "jumlahAnggota"];
+const IMPORT_LABEL = { jumlahPengurus: "Jumlah pengurus", jumlahPerempuan: "Jumlah pengurus perempuan", jumlahAnggota: "Jumlah anggota" };
+
+function buildImportPlan(rows, parpol, byParpol) {
+  let hi = -1, cols = {};
+  for (let i = 0; i < Math.min(rows.length, 15); i++) {
+    const m = {};
+    (rows[i] || []).forEach((h, ci) => {
+      const k = normKey(h);
+      for (const f in IMPORT_ALIASES) if (m[f] === undefined && IMPORT_ALIASES[f].includes(k)) m[f] = ci;
+    });
+    if (m.nama !== undefined && m.kecamatan !== undefined) { hi = i; cols = m; break; }
+  }
+  if (hi < 0) return { fatal: 'Baris judul tidak ditemukan. Pastikan ada kolom "Nama Partai Politik" dan "Kecamatan". Gunakan tombol Unduh Template Excel.' };
+
+  const kecMap = {};
+  KECAMATAN_LIST.forEach((k) => { kecMap[normKey(k)] = k; });
+  const parpolNorm = parpol.map((d) => ({ d, n: normKey(d.nama) }));
+  const findParpol = (nama) => {
+    const n = normKey(nama);
+    const exact = parpolNorm.find((x) => x.n === n);
+    if (exact) return exact.d;
+    if (n.length >= 6) {
+      const near = parpolNorm.filter((x) => x.n.includes(n) || n.includes(x.n));
+      if (near.length === 1) return near[0].d;
+    }
+    return null;
+  };
+  const cell = (r, f) => {
+    if (cols[f] === undefined) return "";
+    let v = String(r[cols[f]] ?? "").trim();
+    const m = v.match(/^="(.*)"$/);
+    if (m) v = m[1];
+    return v;
+  };
+
+  const items = [], errors = [], seen = {};
+  let lastNama = "";
+  for (let i = hi + 1; i < rows.length; i++) {
+    const r = rows[i] || [], row = i + 1;
+    let nama = cell(r, "nama");
+    if (nama) lastNama = nama; else nama = lastNama; // nama partai pada sel gabungan hanya ada di baris pertama
+    if (!IMPORT_FIELDS.some((f) => cell(r, f) !== "")) continue; // baris kerangka tanpa data
+    const kecRaw = cell(r, "kecamatan");
+    const d = findParpol(nama);
+    if (!d) { errors.push({ row, message: `Partai "${nama || "(kosong)"}" tidak ditemukan di Data Stakeholder (kategori Parpol)` }); continue; }
+    const kec = kecMap[normKey(kecRaw).replace(/^(kecamatan|kec)/, "")];
+    if (!kec) { errors.push({ row, message: `Kecamatan "${kecRaw || "(kosong)"}" tidak dikenali` }); continue; }
+    const key = d.id + "|" + kec;
+    if (seen[key]) { errors.push({ row, message: `Duplikat: ${d.nama} / ${kec} sudah ada di baris ${seen[key]}` }); continue; }
+
+    const data = {};
+    let bad = "";
+    for (const f of IMPORT_FIELDS) {
+      let v = cell(r, f);
+      if (v === "") continue;
+      if (IMPORT_NUM.includes(f)) {
+        if (/^\d{1,3}(\.\d{3})+$/.test(v)) v = v.replace(/\./g, "");
+        const n = Number(v.replace(",", "."));
+        if (!isFinite(n) || n < 0 || Math.floor(n) !== n) { bad = `${IMPORT_LABEL[f]} harus bilangan bulat 0 atau lebih (isi: "${v}")`; break; }
+        data[f] = n;
+      } else if (f === "statusKantor") {
+        const opt = STATUS_KANTOR_OPTIONS.find((o) => normKey(o) === normKey(v));
+        if (!opt) { bad = `Status kantor "${v}" tidak valid (pilihan: ${STATUS_KANTOR_OPTIONS.join(", ")})`; break; }
+        data[f] = opt;
+      } else data[f] = v;
+    }
+    if (bad) { errors.push({ row, message: bad }); continue; }
+
+    const old = (byParpol[d.id] || {})[kec];
+    const m = { ...(old || {}), ...data };
+    if (isNum(m.jumlahPengurus) && isNum(m.jumlahPerempuan) && Number(m.jumlahPerempuan) > Number(m.jumlahPengurus)) {
+      errors.push({ row, message: "Jumlah pengurus perempuan melebihi jumlah pengurus" }); continue;
+    }
+    seen[key] = row;
+    const same = old && Object.keys(data).every((f) => String(old[f] ?? "") === String(data[f]));
+    items.push({ row, stakeholderId: d.id, nama: d.nama, wilayah: kec, data, kind: !old ? "baru" : same ? "sama" : "ubah" });
+  }
+  const count = (k) => items.filter((x) => x.kind === k).length;
+  return { items, errors, counts: { baru: count("baru"), ubah: count("ubah"), sama: count("sama"), error: errors.length } };
+}
+
+
+function downloadBlob(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url; a.download = filename; a.click();
+  URL.revokeObjectURL(url);
+}
+
+function ImportParpolDialog({ parpol, byParpol, onClose, onDone }) {
+  const [stage, setStage] = useState("pilih"); // pilih | pratinjau | simpan | selesai
+  const [fileName, setFileName] = useState("");
+  const [plan, setPlan] = useState(null);
+  const [error, setError] = useState("");
+  const [result, setResult] = useState(null);
+  const [progress, setProgress] = useState("");
+
+  async function onFile(e) {
+    const f = e.target.files && e.target.files[0];
+    if (!f) return;
+    setError("");
+    try {
+      const rows = await readSpreadsheetFile(f);
+      const pl = buildImportPlan(rows, parpol, byParpol);
+      if (pl.fatal) { setError(pl.fatal); return; }
+      setFileName(f.name); setPlan(pl); setStage("pratinjau");
+    } catch (err) { setError(err.message || "Gagal membaca berkas"); }
+  }
+
+  async function save() {
+    const toSend = plan.items.filter((x) => x.kind !== "sama");
+    setStage("simpan"); setError("");
+    let saved = 0;
+    const errs = [];
+    try {
+      for (let i = 0; i < toSend.length; i += 200) {
+        const chunk = toSend.slice(i, i + 200);
+        setProgress(`${Math.min(i + chunk.length, toSend.length)} / ${toSend.length}`);
+        const res = await saveParpolWilayahBulk(chunk.map((x) => ({ stakeholderId: x.stakeholderId, wilayah: x.wilayah, data: x.data })));
+        saved += res.saved;
+        res.errors.forEach((er) => errs.push({ row: chunk[er.index].row, message: er.error }));
+      }
+      setResult({ saved, errs }); setStage("selesai");
+    } catch (err) {
+      setError(err.message || "Gagal menyimpan");
+      setResult({ saved, errs }); setStage(saved ? "selesai" : "pratinjau");
+    }
+    await onDone();
+  }
+
+  const toSaveCount = plan ? plan.counts.baru + plan.counts.ubah : 0;
+  const stat = (label, n, tag) => (
+    <div className="rounded-xl p-3 text-center" style={{ backgroundColor: TAG[tag].bg, color: TAG[tag].fg }}>
+      <div className="text-2xl font-extrabold">{n}</div><div className="text-xs font-semibold">{label}</div>
+    </div>
+  );
+  const errList = (list) => list.length > 0 && (
+    <div className="mt-3 rounded-lg p-3 text-xs max-h-40 overflow-auto" style={{ backgroundColor: TAG.red.bg, color: TAG.red.fg }}>
+      {list.slice(0, 15).map((er, i) => <div key={i}>Baris {er.row}: {er.message}</div>)}
+      {list.length > 15 && <div className="mt-1 font-semibold">dan {list.length - 15} baris lainnya.</div>}
+    </div>
+  );
+
+  return (
+    <ModalShell title="Impor Data Kecamatan dari Excel" sub={fileName || "Berkas .xlsx atau .csv"} onClose={stage === "simpan" ? () => {} : onClose} wide>
+      {error && <div className="mb-3 px-3 py-2 rounded-lg text-sm" style={{ backgroundColor: TAG.red.bg, color: TAG.red.fg }}>{error}</div>}
+
+      {stage === "pilih" && (
+        <div>
+          <ul className="text-sm mb-4 list-disc pl-5 space-y-1" style={{ color: C.muted }}>
+            <li>Mulai dari <b>Unduh Template Excel</b>: berisi semua partai × 27 kecamatan beserta data yang sudah ada.</li>
+            <li>Baris dicocokkan lewat <b>Nama Partai Politik + Kecamatan</b>. Nama partai harus sama dengan di Data Stakeholder.</li>
+            <li>Sel yang dikosongkan <b>tidak menghapus</b> data yang sudah tersimpan.</li>
+            <li>Nama partai boleh hanya di baris pertama tiap blok (sel gabungan).</li>
+          </ul>
+          <input type="file" accept=".xlsx,.csv,.txt" onChange={onFile} className="text-sm" />
+        </div>
+      )}
+
+      {stage === "pratinjau" && plan && (
+        <div>
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-3">
+            {stat("Data baru", plan.counts.baru, "green")}
+            {stat("Diperbarui", plan.counts.ubah, "blue")}
+            {stat("Tanpa perubahan", plan.counts.sama, "yellow")}
+            {stat("Bermasalah", plan.counts.error, "red")}
+          </div>
+          <p className="text-sm" style={{ color: C.muted }}>
+            {toSaveCount > 0 ? `Baris yang bermasalah dilewati. ${toSaveCount} baris akan disimpan.` : "Tidak ada baris baru atau perubahan yang bisa disimpan."}
+          </p>
+          {errList(plan.errors)}
+          <div className="flex justify-between gap-2 mt-5">
+            <Btn variant="secondary" onClick={() => { setPlan(null); setStage("pilih"); }}>Ganti berkas</Btn>
+            <div className="flex gap-2">
+              <Btn variant="secondary" onClick={onClose}>Batal</Btn>
+              <button disabled={toSaveCount === 0} onClick={save} className="rounded-lg px-4 py-2.5 text-sm font-semibold text-white" style={{ backgroundColor: C.primary, opacity: toSaveCount ? 1 : 0.5 }}>Simpan {toSaveCount} baris</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {stage === "simpan" && <p className="text-sm py-6 text-center" style={{ color: C.muted }}>Menyimpan… {progress}. Jangan tutup halaman ini.</p>}
+
+      {stage === "selesai" && result && (
+        <div>
+          <p className="text-sm font-semibold mb-1">{result.saved} baris berhasil disimpan.</p>
+          {result.errs.length > 0 && <p className="text-sm" style={{ color: C.muted }}>{result.errs.length} baris ditolak oleh server:</p>}
+          {errList(result.errs)}
+          <div className="flex justify-end mt-5"><Btn onClick={onClose}>Tutup</Btn></div>
+        </div>
+      )}
+    </ModalShell>
   );
 }
 
